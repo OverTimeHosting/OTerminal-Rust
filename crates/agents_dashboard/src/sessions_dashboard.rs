@@ -1,6 +1,5 @@
-//! The "Remote Control" workspace item: every Claude Code Remote Control
-//! session of the app, with its terminal's output and a way to drive it
-//! without switching to it.
+//! The "Claude Code" workspace item: every Claude Code console of the app,
+//! with its terminal's output and a way to drive it without switching to it.
 
 use std::time::Instant;
 
@@ -18,12 +17,12 @@ use workspace::{
     item::{ItemEvent, TabContentParams},
 };
 
+use crate::claude_sessions::{self, ClaudeSession};
 use crate::dashboard::{LogPreview, Palette, TICK};
 use crate::model::{self, format_duration};
-use crate::remote_sessions::{self, RemoteSession};
 use crate::store::REFRESH_DEBOUNCE;
 
-/// What the dashboard keeps for a session next to its [`RemoteSession`].
+/// What the dashboard keeps for a session next to its [`ClaudeSession`].
 struct SessionView {
     /// Created on first render, as editors need a window.
     input: Option<Entity<Editor>>,
@@ -37,24 +36,24 @@ struct SessionView {
     _subscription: Subscription,
 }
 
-pub struct RemoteControlDashboard {
+pub struct ClaudeSessionsDashboard {
     focus_handle: FocusHandle,
-    sessions: Vec<RemoteSession>,
+    sessions: Vec<ClaudeSession>,
     session_views: HashMap<EntityId, SessionView>,
     scroll_handle: ScrollHandle,
     refresh_task: Option<Task<()>>,
     _ticker: Task<()>,
 }
 
-impl RemoteControlDashboard {
-    /// Activates the Remote Control tab of this workspace, opening it if
+impl ClaudeSessionsDashboard {
+    /// Activates the Claude Code tab of this workspace, opening it if
     /// needed.
     pub fn deploy(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-        if let Some(existing) = workspace.item_of_type::<RemoteControlDashboard>(cx) {
+        if let Some(existing) = workspace.item_of_type::<ClaudeSessionsDashboard>(cx) {
             workspace.activate_item(&existing, true, true, window, cx);
             return;
         }
-        let dashboard = cx.new(RemoteControlDashboard::new);
+        let dashboard = cx.new(ClaudeSessionsDashboard::new);
         workspace.add_item_to_active_pane(Box::new(dashboard), None, true, window, cx);
     }
 
@@ -105,7 +104,7 @@ impl RemoteControlDashboard {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let sessions = remote_sessions::remote_sessions(cx);
+        let sessions = claude_sessions::claude_sessions(cx);
         self.session_views.retain(|entity_id, _| {
             sessions
                 .iter()
@@ -126,8 +125,8 @@ impl RemoteControlDashboard {
                     url: None,
                     _subscription: cx.subscribe(&terminal, Self::handle_terminal_event),
                 });
-            let output = remote_sessions::terminal_output(terminal.read(cx));
-            if let Some(url) = remote_sessions::extract_remote_control_url(&output) {
+            let output = claude_sessions::terminal_output(terminal.read(cx));
+            if let Some(url) = claude_sessions::extract_remote_control_url(&output) {
                 view.url = Some(url);
             }
             view.output = model::output_preview(&output);
@@ -176,7 +175,7 @@ impl RemoteControlDashboard {
         }
     }
 
-    fn session(&self, entity_id: EntityId) -> Option<&RemoteSession> {
+    fn session(&self, entity_id: EntityId) -> Option<&ClaudeSession> {
         self.sessions
             .iter()
             .find(|session| session.entity_id == entity_id)
@@ -199,24 +198,24 @@ impl RemoteControlDashboard {
         else {
             return;
         };
-        let Some(text) = remote_sessions::text_to_send(&input.read(cx).text(cx)) else {
+        let Some(text) = claude_sessions::text_to_send(&input.read(cx).text(cx)) else {
             return;
         };
         input.update(cx, |editor, cx| editor.clear(window, cx));
-        remote_sessions::send_text(&terminal, text, cx);
+        claude_sessions::send_text(&terminal, text, cx);
         Self::refresh_after_update(cx);
     }
 
     fn interrupt(&mut self, entity_id: EntityId, cx: &mut Context<Self>) {
         if let Some(terminal) = self.running_terminal(entity_id) {
-            remote_sessions::interrupt(&terminal, cx);
+            claude_sessions::interrupt(&terminal, cx);
             Self::refresh_after_update(cx);
         }
     }
 
     fn stop(&mut self, entity_id: EntityId, cx: &mut Context<Self>) {
         if let Some(terminal) = self.running_terminal(entity_id) {
-            remote_sessions::stop(&terminal, cx);
+            claude_sessions::stop(&terminal, cx);
             Self::refresh_after_update(cx);
         }
     }
@@ -226,7 +225,7 @@ impl RemoteControlDashboard {
             return;
         };
         // Activating the terminal updates the window this is called from.
-        cx.defer(move |cx| remote_sessions::show_terminal(&session, cx));
+        cx.defer(move |cx| claude_sessions::show_terminal(&session, cx));
         Self::refresh_after_update(cx);
     }
 
@@ -252,14 +251,14 @@ impl RemoteControlDashboard {
 
     fn render_new_session_button(&self, id: &'static str) -> Button {
         let focus_handle = self.focus_handle.clone();
-        Button::new(id, "New Remote Control Session")
+        Button::new(id, "New Claude Code Console")
             .label_size(LabelSize::Small)
             .style(ButtonStyle::Subtle)
             .tooltip(Tooltip::text(
-                "Start Claude Code with Remote Control in this project's terminal panel",
+                "Start a new Claude Code console in this project's terminal panel",
             ))
             .on_click(move |_, window, cx| {
-                focus_handle.dispatch_action(&crate::NewRemoteControlSession, window, cx);
+                focus_handle.dispatch_action(&crate::NewClaudeSession, window, cx);
             })
     }
 
@@ -277,10 +276,10 @@ impl RemoteControlDashboard {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Icon::new(IconName::SignalHigh).color(Color::Muted))
-                    .child(Label::new("Remote Control").weight(gpui::FontWeight::SEMIBOLD))
+                    .child(Icon::new(IconName::AiClaude).color(Color::Muted))
+                    .child(Label::new("Claude Code").weight(gpui::FontWeight::SEMIBOLD))
                     .child(
-                        Label::new(remote_sessions::sessions_summary(
+                        Label::new(claude_sessions::sessions_summary(
                             self.sessions.len(),
                             self.running_count(),
                         ))
@@ -294,7 +293,7 @@ impl RemoteControlDashboard {
 
     fn render_session(
         &self,
-        session: &RemoteSession,
+        session: &ClaudeSession,
         now: Instant,
         window: &Window,
         cx: &mut Context<Self>,
@@ -508,7 +507,7 @@ impl RemoteControlDashboard {
     }
 }
 
-impl Render for RemoteControlDashboard {
+impl Render for ClaudeSessionsDashboard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_session_views(window, cx);
         let now = Instant::now();
@@ -522,16 +521,15 @@ impl Render for RemoteControlDashboard {
                 .justify_center()
                 .gap_2()
                 .child(
-                    Icon::new(IconName::SignalHigh)
+                    Icon::new(IconName::AiClaude)
                         .size(IconSize::XLarge)
                         .color(Color::Muted),
                 )
-                .child(Label::new("No Remote Control sessions").color(Color::Muted))
+                .child(Label::new("No Claude Code consoles").color(Color::Muted))
                 .child(
                     Label::new(
-                        "A Remote Control session is Claude Code running in a terminal here \
-                         that you can also use from claude.ai/code and the mobile app. \
-                         Sessions from every project tab and window show up here.",
+                        "A Claude Code console is the claude CLI running in a terminal \
+                         here. Consoles from every project tab and window show up here.",
                     )
                     .size(LabelSize::Small)
                     .color(Color::Muted),
@@ -552,7 +550,7 @@ impl Render for RemoteControlDashboard {
         };
 
         v_flex()
-            .key_context("RemoteControlDashboard")
+            .key_context("ClaudeSessionsDashboard")
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(colors.editor_background)
@@ -561,29 +559,29 @@ impl Render for RemoteControlDashboard {
     }
 }
 
-impl Focusable for RemoteControlDashboard {
+impl Focusable for ClaudeSessionsDashboard {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-pub enum RemoteDashboardEvent {}
+pub enum ClaudeSessionsDashboardEvent {}
 
-impl EventEmitter<RemoteDashboardEvent> for RemoteControlDashboard {}
+impl EventEmitter<ClaudeSessionsDashboardEvent> for ClaudeSessionsDashboard {}
 
-impl Item for RemoteControlDashboard {
-    type Event = RemoteDashboardEvent;
+impl Item for ClaudeSessionsDashboard {
+    type Event = ClaudeSessionsDashboardEvent;
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "Remote Control".into()
+        "Claude Code".into()
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::SignalHigh))
+        Some(Icon::new(IconName::AiClaude))
     }
 
     fn tab_tooltip_text(&self, _: &App) -> Option<SharedString> {
-        Some("Every Claude Code Remote Control session open in OTerminal".into())
+        Some("Every Claude Code console open in OTerminal".into())
     }
 
     fn to_item_events(_: &Self::Event, _: &mut dyn FnMut(ItemEvent)) {}
@@ -592,7 +590,7 @@ impl Item for RemoteControlDashboard {
         let running = self.running_count();
         h_flex()
             .gap_1()
-            .child(Label::new("Remote Control").color(params.text_color()))
+            .child(Label::new("Claude Code").color(params.text_color()))
             .when(running > 0, |this| {
                 this.child(
                     Label::new(running.to_string())

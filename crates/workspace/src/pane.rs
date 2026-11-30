@@ -4467,17 +4467,15 @@ fn empty_pane_menu(
     // Claude Code's and the browser's actions are looked up by name since
     // workspace can't depend on agent_ui or browser_tab.
     let new_claude_tab = cx.build_action("agent::NewClaudeTab", None).ok();
-    let claude_remote_control = cx
-        .build_action("agent::StartClaudeRemoteControl", None)
-        .ok();
+    let new_claude_code_console = cx.build_action("agent::NewClaudeCodeConsole", None).ok();
     let new_browser_tab = cx.build_action("browser::NewTab", None).ok();
     ContextMenu::build(window, cx, |menu, _, _| {
         menu.context(focus_handle)
             .when_some(new_claude_tab, |menu, action| {
                 menu.action("New Claude Code Tab", action)
             })
-            .when_some(claude_remote_control, |menu, action| {
-                menu.action("Claude Code Remote Control", action)
+            .when_some(new_claude_code_console, |menu, action| {
+                menu.action("New Claude Code Console", action)
             })
             .when_some(new_browser_tab, |menu, action| {
                 menu.action("New Browser Tab", action)

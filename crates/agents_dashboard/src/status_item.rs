@@ -6,9 +6,9 @@ use gpui::{Context, Entity, IntoElement, ParentElement, Render, Styled, Subscrip
 use ui::{ButtonLike, CommonAnimationExt as _, Icon, IconName, Tooltip, prelude::*};
 use workspace::{HideStatusItem, ItemHandle, StatusItemView};
 
-use crate::remote_sessions::{self, SessionStartTimes};
+use crate::claude_sessions::{self, SessionStartTimes};
 use crate::store::AgentsStore;
-use crate::{Open, OpenRemoteControl};
+use crate::{Open, OpenClaudeSessions};
 
 pub struct AgentsStatusItem {
     store: Option<Entity<AgentsStore>>,
@@ -80,13 +80,13 @@ impl StatusItemView for AgentsStatusItem {
     }
 }
 
-/// The status bar's entry to the Remote Control tab, with the number of
-/// Remote Control sessions open in the app.
-pub struct RemoteControlStatusItem {
+/// The status bar's entry to the Claude Code tab, with the number of
+/// Claude Code consoles open in the app.
+pub struct ClaudeSessionsStatusItem {
     _subscription: Subscription,
 }
 
-impl RemoteControlStatusItem {
+impl ClaudeSessionsStatusItem {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             _subscription: cx.observe_global::<SessionStartTimes>(|_, cx| cx.notify()),
@@ -94,20 +94,20 @@ impl RemoteControlStatusItem {
     }
 }
 
-impl Render for RemoteControlStatusItem {
+impl Render for ClaudeSessionsStatusItem {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sessions = remote_sessions::open_session_count(cx);
+        let sessions = claude_sessions::open_session_count(cx);
         let color = if sessions > 0 {
             Color::Accent
         } else {
             Color::Muted
         };
-        ButtonLike::new("remote-control-status-item")
+        ButtonLike::new("claude-sessions-status-item")
             .child(
                 h_flex()
                     .gap_1()
                     .child(
-                        Icon::new(IconName::SignalHigh)
+                        Icon::new(IconName::AiClaude)
                             .size(IconSize::Small)
                             .color(color),
                     )
@@ -116,14 +116,14 @@ impl Render for RemoteControlStatusItem {
                     }),
             )
             .tooltip(Tooltip::for_action_title(
-                "Remote Control Sessions",
-                &OpenRemoteControl,
+                "Claude Code Consoles",
+                &OpenClaudeSessions,
             ))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenRemoteControl), cx))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenClaudeSessions), cx))
     }
 }
 
-impl StatusItemView for RemoteControlStatusItem {
+impl StatusItemView for ClaudeSessionsStatusItem {
     fn set_active_pane_item(
         &mut self,
         _: Option<&dyn ItemHandle>,
@@ -133,7 +133,7 @@ impl StatusItemView for RemoteControlStatusItem {
     }
 
     fn hide_setting(&self, _: &gpui::App) -> Option<HideStatusItem> {
-        // Always shown: it is how the Remote Control tab is found.
+        // Always shown: it is how the Claude Code tab is found.
         None
     }
 }

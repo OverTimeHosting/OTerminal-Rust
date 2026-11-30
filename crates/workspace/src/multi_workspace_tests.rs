@@ -1970,6 +1970,7 @@ async fn test_restored_project_windows_open_with_their_tab(cx: &mut TestAppConte
         }),
         display: None,
         open_paths: Vec::new(),
+        workspace_id: None,
     };
     multi_workspace.update(cx, |mw, cx| {
         mw.restore_project_windows(vec![restored], cx);
@@ -2061,6 +2062,99 @@ async fn test_repeated_new_project_window_requests_open_one_window(cx: &mut Test
     });
 }
 
+// A project window's layout is saved in a workspace row of its own, without
+// the paths that identify the tab's row, and reopens from that row.
+#[gpui::test]
+async fn test_project_window_layout_is_saved_in_its_own_row(cx: &mut TestAppContext) {
+    let (_project_a, key_a, _key_b, multi_workspace, cx) = two_project_setup(cx).await;
+
+    let project_window = multi_workspace
+        .update_in(cx, |mw, window, cx| mw.open_project_window(window, cx))
+        .expect("opening a project window");
+    cx.run_until_parked();
+
+    let project_window_workspace = project_window
+        .read_with(cx, |pw, _| pw.workspace().clone())
+        .expect("the project window is open");
+    let database_id = project_window_workspace
+        .read_with(cx, |workspace, _| workspace.database_id())
+        .expect("the project window's workspace gets a row");
+    multi_workspace.read_with(cx, |mw, cx| {
+        let serialized = mw.serialized_project_windows(cx);
+        assert_eq!(serialized.len(), 1);
+        assert_eq!(serialized[0].workspace_id, Some(database_id));
+    });
+
+    // Panes without saved items are left out of a saved layout.
+    cx.update(|_, cx| crate::register_serializable_item::<TestItem>(cx));
+    let left_item = cx.new(TestItem::new);
+    let right_item = cx.new(TestItem::new);
+    let save = project_window
+        .update(cx, |_, window, cx| {
+            project_window_workspace.update(cx, |workspace, cx| {
+                let pane = workspace.active_pane().clone();
+                workspace.add_item_to_active_pane(Box::new(left_item), None, true, window, cx);
+                let right_pane =
+                    workspace.split_pane(pane, crate::SplitDirection::Right, window, cx);
+                workspace.add_item(
+                    right_pane,
+                    Box::new(right_item),
+                    None,
+                    true,
+                    true,
+                    window,
+                    cx,
+                );
+                workspace.serialize_workspace_internal(window, cx)
+            })
+        })
+        .expect("the project window is open");
+    save.await;
+
+    let serialized_workspace = cx
+        .update(|_, cx| crate::persistence::WorkspaceDb::global(cx))
+        .workspace_for_id(database_id)
+        .expect("the project window's row is saved");
+    assert!(
+        serialized_workspace.paths.is_empty(),
+        "the row must not take the tab's paths"
+    );
+    assert_eq!(serialized_workspace.window_id, None);
+    assert!(
+        matches!(
+            serialized_workspace.center_group,
+            crate::persistence::model::SerializedPaneGroup::Group { .. }
+        ),
+        "the split is saved"
+    );
+
+    // Closing the project window and restoring it reopens it on the same row.
+    project_window
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the project window is open");
+    cx.run_until_parked();
+    multi_workspace.update(cx, |mw, cx| {
+        mw.restore_project_windows(
+            vec![SerializedProjectWindow {
+                version: SerializedProjectWindow::CURRENT_VERSION,
+                project_group: SerializedProjectGroup::from_group(&key_a, true),
+                bounds: None,
+                display: None,
+                open_paths: Vec::new(),
+                workspace_id: Some(database_id),
+            }],
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let windows = multi_workspace.read_with(cx, |mw, cx| mw.project_windows_for_group(&key_a, cx));
+    assert_eq!(windows.len(), 1);
+    let restored_id = windows[0]
+        .read_with(cx, |pw, cx| pw.workspace().read(cx).database_id())
+        .expect("the restored project window is open");
+    assert_eq!(restored_id, Some(database_id));
+}
+
 // Regression: entries persisted by the build that left project windows
 // invisible (no version) must not be resurrected, and a runaway list is capped.
 #[gpui::test]
@@ -2072,6 +2166,7 @@ async fn test_invalid_persisted_project_windows_are_dropped(cx: &mut TestAppCont
         bounds: None,
         display: None,
         open_paths: Vec::new(),
+        workspace_id: None,
     };
 
     // A version 0 entry, as the old build wrote it, deserializes as legacy.

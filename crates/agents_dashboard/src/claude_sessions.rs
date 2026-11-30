@@ -1,6 +1,5 @@
-//! The Claude Code Remote Control sessions open in the app: the terminals
-//! started from the Remote Control terminal profile, in every project tab of
-//! every window.
+//! The Claude Code consoles open in the app: the terminals started from the
+//! Claude Code terminal profile, in every project tab of every window.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -13,7 +12,7 @@ use task::SpawnInTerminal;
 use terminal::{TaskStatus, Terminal};
 use terminal_view::{
     TerminalView,
-    terminal_panel::{CLAUDE_REMOTE_CONTROL_PROFILE, TerminalPanel, terminal_profile_task_id},
+    terminal_panel::{CLAUDE_CODE_PROFILE, TerminalPanel, terminal_profile_task_id},
 };
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, Workspace};
@@ -28,14 +27,14 @@ const ESCAPE: &[u8] = b"\x1b";
 /// than a submit.
 const SUBMIT_DELAY: Duration = Duration::from_millis(150);
 
-/// When each Remote Control terminal was created, as [`Terminal`] doesn't
+/// When each Claude Code console was created, as [`Terminal`] doesn't
 /// record it.
 #[derive(Default)]
 pub(crate) struct SessionStartTimes(HashMap<EntityId, Instant>);
 
 impl Global for SessionStartTimes {}
 
-/// How many Remote Control terminals are open, without walking the windows.
+/// How many Claude Code consoles are open, without walking the windows.
 pub(crate) fn open_session_count(cx: &App) -> usize {
     cx.try_global::<SessionStartTimes>()
         .map_or(0, |start_times| start_times.0.len())
@@ -68,7 +67,7 @@ impl SessionState {
 }
 
 #[derive(Clone)]
-pub struct RemoteSession {
+pub struct ClaudeSession {
     pub terminal: WeakEntity<Terminal>,
     pub terminal_view: WeakEntity<TerminalView>,
     /// The entity id of `terminal`.
@@ -86,7 +85,7 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|terminal: &mut Terminal, _, cx| {
         let is_session = terminal
             .task()
-            .is_some_and(|task| is_remote_control_task(&task.spawned_task));
+            .is_some_and(|task| is_claude_session_task(&task.spawned_task));
         if !is_session {
             return;
         }
@@ -104,17 +103,17 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// Whether a terminal task was started from the Remote Control profile.
-pub fn is_remote_control_task(spawned_task: &SpawnInTerminal) -> bool {
-    spawned_task.id == terminal_profile_task_id(CLAUDE_REMOTE_CONTROL_PROFILE)
+/// Whether a terminal task was started from the Claude Code profile.
+pub fn is_claude_session_task(spawned_task: &SpawnInTerminal) -> bool {
+    spawned_task.id == terminal_profile_task_id(CLAUDE_CODE_PROFILE)
 }
 
-/// The Remote Control sessions of every project tab of every window, oldest
+/// The Claude Code consoles of every project tab of every window, oldest
 /// first.
 ///
 /// Leaves out the sessions of a window that is being updated, as its
 /// workspaces can't be read then: call this outside of window updates.
-pub fn remote_sessions(cx: &App) -> Vec<RemoteSession> {
+pub fn claude_sessions(cx: &App) -> Vec<ClaudeSession> {
     let start_times = cx.try_global::<SessionStartTimes>();
     let mut sessions = Vec::new();
     let mut seen = HashSet::default();
@@ -151,13 +150,13 @@ pub fn remote_sessions(cx: &App) -> Vec<RemoteSession> {
                 let Some(task) = terminal_ref.task() else {
                     continue;
                 };
-                if !is_remote_control_task(&task.spawned_task) || !seen.insert(entity_id) {
+                if !is_claude_session_task(&task.spawned_task) || !seen.insert(entity_id) {
                     continue;
                 }
                 let working_directory = terminal_ref
                     .working_directory()
                     .or_else(|| task.spawned_task.cwd.clone());
-                sessions.push(RemoteSession {
+                sessions.push(ClaudeSession {
                     terminal: terminal.downgrade(),
                     terminal_view: terminal_view.downgrade(),
                     entity_id,
@@ -266,7 +265,7 @@ pub fn stop(terminal: &Entity<Terminal>, cx: &mut App) {
 /// window and project tab.
 ///
 /// Must be called outside of an update of the session's window.
-pub fn show_terminal(session: &RemoteSession, cx: &mut App) {
+pub fn show_terminal(session: &ClaudeSession, cx: &mut App) {
     let (Some(workspace), Some(terminal_view)) =
         (session.workspace.upgrade(), session.terminal_view.upgrade())
     else {
@@ -301,5 +300,5 @@ pub fn show_terminal(session: &RemoteSession, cx: &mut App) {
 }
 
 #[cfg(test)]
-#[path = "remote_sessions_tests.rs"]
+#[path = "claude_sessions_tests.rs"]
 mod tests;

@@ -2160,12 +2160,14 @@ impl WorkspaceDb {
     // connection was removed, and (on Windows) workspaces pointing at WSL paths, are cleaned
     // up immediately. Local workspaces with no valid paths on disk are kept for seven days
     // after going stale. Workspaces belonging to the current session or the last session are
-    // always preserved so that an in-progress restore can rehydrate them.
+    // always preserved so that an in-progress restore can rehydrate them, and so are the
+    // `kept` ones (OTerminal: the rows of project windows, which have no paths or session).
     pub async fn garbage_collect_workspaces(
         &self,
         fs: &dyn Fs,
         current_session_id: &str,
         last_session_id: Option<&str>,
+        kept: &[WorkspaceId],
     ) -> Result<()> {
         let remote_connections = self.remote_connections()?;
         let now = Utc::now();
@@ -2173,6 +2175,9 @@ impl WorkspaceDb {
         for (id, paths, _identity_paths_hint, remote_connection_id, session_id, timestamp) in
             self.recent_workspaces()?
         {
+            if kept.contains(&id) {
+                continue;
+            }
             if let Some(session_id) = session_id.as_deref() {
                 if session_id == current_session_id || Some(session_id) == last_session_id {
                     continue;
@@ -4010,7 +4015,7 @@ mod tests {
         db.save_workspace(workspace_with(1, &[], empty_pane_group(), None))
             .await;
 
-        db.garbage_collect_workspaces(fs.as_ref(), "current", None)
+        db.garbage_collect_workspaces(fs.as_ref(), "current", None, &[])
             .await
             .unwrap();
         assert!(
@@ -4030,12 +4035,33 @@ mod tests {
             .await
             .unwrap();
 
-        db.garbage_collect_workspaces(fs.as_ref(), "current", None)
+        db.garbage_collect_workspaces(fs.as_ref(), "current", None, &[])
             .await
             .unwrap();
         assert!(
             db.workspace_for_id(WorkspaceId(1)).is_none(),
             "stale empty workspace older than the retention window must be deleted"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_gc_keeps_project_window_rows(cx: &mut gpui::TestAppContext) {
+        let fs = fs::FakeFs::new(cx.executor());
+        let db = WorkspaceDb::open_test_db("test_gc_keeps_project_window_rows").await;
+
+        // A project window's row has neither paths nor a session.
+        db.save_workspace(workspace_with(1, &[], empty_pane_group(), None))
+            .await;
+        db.set_timestamp_for_tests(WorkspaceId(1), "2000-01-01 00:00:00".to_owned())
+            .await
+            .unwrap();
+
+        db.garbage_collect_workspaces(fs.as_ref(), "current", None, &[WorkspaceId(1)])
+            .await
+            .unwrap();
+        assert!(
+            db.workspace_for_id(WorkspaceId(1)).is_some(),
+            "a project window's row is kept while a window refers to it"
         );
     }
 
@@ -4057,7 +4083,7 @@ mod tests {
         ))
         .await;
 
-        db.garbage_collect_workspaces(fs.as_ref(), "current", None)
+        db.garbage_collect_workspaces(fs.as_ref(), "current", None, &[])
             .await
             .unwrap();
         assert!(
@@ -4068,7 +4094,7 @@ mod tests {
         db.set_timestamp_for_tests(WorkspaceId(1), "2000-01-01 00:00:00".to_owned())
             .await
             .unwrap();
-        db.garbage_collect_workspaces(fs.as_ref(), "current", None)
+        db.garbage_collect_workspaces(fs.as_ref(), "current", None, &[])
             .await
             .unwrap();
         assert!(
@@ -4095,7 +4121,7 @@ mod tests {
                 .unwrap();
         }
 
-        db.garbage_collect_workspaces(fs.as_ref(), "current", Some("last"))
+        db.garbage_collect_workspaces(fs.as_ref(), "current", Some("last"), &[])
             .await
             .unwrap();
 
@@ -4124,7 +4150,7 @@ mod tests {
             .await
             .unwrap();
 
-        db.garbage_collect_workspaces(fs.as_ref(), "current", None)
+        db.garbage_collect_workspaces(fs.as_ref(), "current", None, &[])
             .await
             .unwrap();
         assert!(

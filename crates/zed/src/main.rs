@@ -994,12 +994,21 @@ fn main() {
             let db = workspace::WorkspaceDb::global(cx);
             let fs = app_state.fs.clone();
             let restore_finished = restore_finished.clone();
-            async move |_cx| {
+            async move |cx| {
                 restore_finished.await;
+                let project_window_ids = cx.update(|cx| {
+                    cx.windows()
+                        .into_iter()
+                        .filter_map(|window| window.downcast::<MultiWorkspace>())
+                        .filter_map(|window| window.read(cx).ok())
+                        .flat_map(|multi_workspace| multi_workspace.project_window_database_ids(cx))
+                        .collect::<Vec<_>>()
+                });
                 db.garbage_collect_workspaces(
                     fs.as_ref(),
                     &current_session_id,
                     last_session_id.as_deref(),
+                    &project_window_ids,
                 )
                 .await
             }

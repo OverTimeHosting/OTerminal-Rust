@@ -1652,6 +1652,11 @@ pub struct Workspace {
     /// writer; set while this workspace's window is a project window. A cell
     /// for the same reason as `active_workspace_id`.
     in_project_window: Option<Rc<Cell<bool>>>,
+    /// OTerminal: set for the workspace a project window opens with. Its
+    /// database row has no paths, as rows are unique per set of paths and the
+    /// row of this project's paths belongs to the project's tab; it holds only
+    /// the window's layout and items, not the project's own state.
+    saved_as_project_window: bool,
     active_worktree_creation: ActiveWorktreeCreation,
     deferred_save_items: Vec<Box<dyn WeakItemHandle>>,
     persisted_recent_navigation_history: Vec<PathBuf>,
@@ -2153,6 +2158,7 @@ impl Workspace {
             multi_workspace,
             active_workspace_id: None,
             in_project_window: None,
+            saved_as_project_window: false,
             active_worktree_creation: ActiveWorktreeCreation::default(),
             open_in_dev_container: false,
             _dev_container_task: None,
@@ -2899,6 +2905,12 @@ impl Workspace {
         self.in_project_window
             .as_ref()
             .is_some_and(|in_project_window| in_project_window.get())
+    }
+
+    /// OTerminal: marks this as the workspace of a project window, saved in a
+    /// database row of its own (see `saved_as_project_window`).
+    pub(crate) fn save_as_project_window(&mut self) {
+        self.saved_as_project_window = true;
     }
 
     /// OTerminal: whether the dock at `position` is left out of this window.
@@ -7551,7 +7563,6 @@ impl Workspace {
         self.database_id
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_database_id(&mut self, id: WorkspaceId) {
         self.database_id = Some(id);
     }
@@ -7779,7 +7790,7 @@ impl Workspace {
                 let identity_paths_hint = self.project_group_key(cx).path_list().clone();
                 let recent_navigation_history = self.persisted_recent_navigation_history.clone();
 
-                let serialized_workspace = SerializedWorkspace {
+                let mut serialized_workspace = SerializedWorkspace {
                     id: database_id,
                     location,
                     paths,
@@ -7796,6 +7807,20 @@ impl Workspace {
                     user_toolchains,
                     recent_navigation_history,
                 };
+                if self.saved_as_project_window {
+                    // Without paths, the row doesn't replace the tab's row of
+                    // these paths; without a session, it isn't restored as a
+                    // window of its own (its owner window restores it). The
+                    // project's state is saved by the tab.
+                    serialized_workspace.paths = PathList::default();
+                    serialized_workspace.identity_paths = None;
+                    serialized_workspace.session_id = None;
+                    serialized_workspace.window_id = None;
+                    serialized_workspace.bookmarks = Default::default();
+                    serialized_workspace.breakpoints = Default::default();
+                    serialized_workspace.user_toolchains = Default::default();
+                }
+                let default_docks = default_docks.filter(|_| !self.saved_as_project_window);
 
                 let db = WorkspaceDb::global(cx);
                 let kvp = db::kvp::KeyValueStore::global(cx);
@@ -7836,7 +7861,8 @@ impl Workspace {
         let Some(id) = self.database_id() else {
             return;
         };
-        if !self.project.read(cx).is_local() {
+        // The project's tab is its entry in the history.
+        if !self.project.read(cx).is_local() || self.saved_as_project_window {
             return;
         }
         if let Some(manager) = HistoryManager::global(cx) {
@@ -7983,25 +8009,34 @@ impl Workspace {
                 cx.notify();
             })?;
 
-            project
-                .update(cx, |project, cx| {
-                    project.bookmark_store().update(cx, |bookmark_store, cx| {
-                        bookmark_store.load_serialized_bookmarks(serialized_workspace.bookmarks, cx)
-                    })
-                })
-                .await
-                .log_err();
-
-            let _ = project
-                .update(cx, |project, cx| {
-                    project
-                        .breakpoint_store()
-                        .update(cx, |breakpoint_store, cx| {
-                            breakpoint_store
-                                .with_serialized_breakpoints(serialized_workspace.breakpoints, cx)
+            // A project window's row has none of the project's state: loading
+            // it would clear what the project's tab loaded.
+            let saved_as_project_window =
+                workspace.read_with(cx, |workspace, _| workspace.saved_as_project_window)?;
+            if !saved_as_project_window {
+                project
+                    .update(cx, |project, cx| {
+                        project.bookmark_store().update(cx, |bookmark_store, cx| {
+                            bookmark_store
+                                .load_serialized_bookmarks(serialized_workspace.bookmarks, cx)
                         })
-                })
-                .await;
+                    })
+                    .await
+                    .log_err();
+
+                let _ = project
+                    .update(cx, |project, cx| {
+                        project
+                            .breakpoint_store()
+                            .update(cx, |breakpoint_store, cx| {
+                                breakpoint_store.with_serialized_breakpoints(
+                                    serialized_workspace.breakpoints,
+                                    cx,
+                                )
+                            })
+                    })
+                    .await;
+            }
 
             // Clean up all the items that have _not_ been loaded. Our ItemIds aren't stable. That means
             // after loading the items, we might have different items and in order to avoid

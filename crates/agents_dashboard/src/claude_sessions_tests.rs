@@ -2,7 +2,7 @@ use std::path::Path;
 
 use task::{SpawnInTerminal, TaskId};
 use terminal::TaskStatus;
-use terminal_view::terminal_panel::{CLAUDE_CODE_PROFILE, CLAUDE_REMOTE_CONTROL_PROFILE};
+use terminal_view::terminal_panel::CLAUDE_CODE_PROFILE;
 
 use super::*;
 
@@ -16,23 +16,19 @@ fn profile_task(name: &str) -> SpawnInTerminal {
 }
 
 #[test]
-fn test_only_remote_control_profile_tasks_are_sessions() {
-    assert!(is_remote_control_task(&profile_task(
-        CLAUDE_REMOTE_CONTROL_PROFILE
-    )));
-    assert!(!is_remote_control_task(&profile_task(CLAUDE_CODE_PROFILE)));
-    assert!(!is_remote_control_task(&profile_task("PowerShell")));
+fn test_only_claude_code_profile_tasks_are_sessions() {
+    assert!(is_claude_session_task(&profile_task(CLAUDE_CODE_PROFILE)));
+    assert!(!is_claude_session_task(&profile_task("PowerShell")));
 
     // A task of the user that merely carries the profile's name.
     let lookalike = SpawnInTerminal {
         id: TaskId("oneshot:1".to_string()),
-        full_label: CLAUDE_REMOTE_CONTROL_PROFILE.to_string(),
-        label: CLAUDE_REMOTE_CONTROL_PROFILE.to_string(),
+        full_label: CLAUDE_CODE_PROFILE.to_string(),
+        label: CLAUDE_CODE_PROFILE.to_string(),
         command: Some("claude".to_string()),
-        args: vec!["--remote-control".to_string()],
         ..Default::default()
     };
-    assert!(!is_remote_control_task(&lookalike));
+    assert!(!is_claude_session_task(&lookalike));
 }
 
 #[test]

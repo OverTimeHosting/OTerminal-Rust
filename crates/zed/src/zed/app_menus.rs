@@ -50,16 +50,19 @@ pub fn app_menus(cx: &mut App) -> Vec<Menu> {
     } else {
         view_items.push(MenuItem::action("Agent Panel", assistant::ToggleFocus));
     }
-    view_items.push(MenuItem::action("New Claude Code Tab", agent_ui::NewClaudeTab));
+    view_items.push(MenuItem::action(
+        "New Claude Code Tab",
+        agent_ui::NewClaudeTab,
+    ));
     view_items.push(MenuItem::action("New Browser Tab", browser_tab::NewTab));
     view_items.push(MenuItem::action(
-        "Claude Code Remote Control",
-        agent_ui::StartClaudeRemoteControl,
+        "New Claude Code Console",
+        agent_ui::NewClaudeCodeConsole,
     ));
     view_items.push(MenuItem::action("Agents Dashboard", agents_dashboard::Open));
     view_items.push(MenuItem::action(
-        "Remote Control Sessions",
-        agents_dashboard::OpenRemoteControl,
+        "Claude Code Consoles",
+        agents_dashboard::OpenClaudeSessions,
     ));
 
     view_items.extend([

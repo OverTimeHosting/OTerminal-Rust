@@ -6698,24 +6698,24 @@ impl AgentPanel {
                                     )
                                     .action("New Claude Code Tab", crate::NewClaudeTab.boxed_clone())
                                     .action(
-                                        "Remote Control",
-                                        crate::StartClaudeRemoteControl.boxed_clone(),
+                                        "New Claude Code Console",
+                                        crate::NewClaudeCodeConsole.boxed_clone(),
                                     )
                             }))
                         })
                         .into_any_element()
                 });
-            let remote_control_button = (can_create_entries
+            let claude_code_console_button = (can_create_entries
                 && DisableAiSettings::claude_code_only(cx))
             .then(|| {
                 let tooltip_focus_handle = focus_handle.clone();
                 let focus_handle = focus_handle.clone();
-                IconButton::new("claude_code_remote_control_btn", IconName::SignalHigh)
+                IconButton::new("claude_code_console_btn", IconName::Terminal)
                     .icon_size(IconSize::Small)
                     .tooltip(move |_window, cx| {
                         Tooltip::for_action_in(
-                            "Remote Control",
-                            &crate::StartClaudeRemoteControl,
+                            "New Claude Code Console",
+                            &crate::NewClaudeCodeConsole,
                             &tooltip_focus_handle,
                             cx,
                         )
@@ -6724,7 +6724,7 @@ impl AgentPanel {
                     // element, so it reaches the workspace even when focus is
                     // outside it.
                     .on_click(move |_, window, cx| {
-                        focus_handle.dispatch_action(&crate::StartClaudeRemoteControl, window, cx);
+                        focus_handle.dispatch_action(&crate::NewClaudeCodeConsole, window, cx);
                     })
             });
             // OTerminal: the thread can live in a center tab instead of the
@@ -6799,7 +6799,7 @@ impl AgentPanel {
                         .gap_1()
                         .children(sandbox_status)
                         .children(open_in_tab_button)
-                        .children(remote_control_button)
+                        .children(claude_code_console_button)
                         .when(
                             can_create_entries,
                             |this| match new_claude_code_thread_button {

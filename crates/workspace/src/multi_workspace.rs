@@ -2346,18 +2346,23 @@ impl MultiWorkspace {
         // The project must be a tab for its windows to follow it.
         self.retain_active_workspace(cx);
         let project = workspace.read(cx).project().clone();
-        let handle = self.spawn_project_window(project, bounds, display, Vec::new(), cx)?;
+        let handle = self.spawn_project_window(project, bounds, display, None, Vec::new(), cx)?;
         self.last_opened_project_window = Some((now, handle));
         self.serialize(cx);
         cx.notify();
         Ok(handle)
     }
 
+    /// Opens a project window for `project`. With `database_id` it is a window
+    /// of the last session, whose layout and items are restored from that
+    /// workspace row; when the row can't be used, the window gets a new row
+    /// and reopens `open_paths`.
     fn spawn_project_window(
         &mut self,
         project: Entity<Project>,
         bounds: Option<WindowBounds>,
         display: Option<Uuid>,
+        database_id: Option<WorkspaceId>,
         open_paths: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Result<WindowHandle<MultiWorkspace>> {
@@ -2369,13 +2374,30 @@ impl MultiWorkspace {
         let owner_window = WindowHandle::<MultiWorkspace>::new(self.window_id);
         let placement = ProjectWindowPlacement::default();
 
+        // Only local project windows are restored, and a row of a remote one
+        // would be listed among the recent remote projects.
+        let is_local = project.read(cx).is_local();
+        let db = crate::persistence::WorkspaceDb::global(cx);
+        let restored = database_id
+            .filter(|_| is_local)
+            .and_then(|id| Some((id, db.workspace_for_id(id)?)))
+            // A row with paths or a window isn't a project window's: its id was
+            // reused after the project window's row had been deleted.
+            .filter(|(_, serialized_workspace)| {
+                serialized_workspace.paths.is_empty() && serialized_workspace.window_id.is_none()
+            });
+        let database_id = restored.as_ref().map(|(id, _)| *id);
+        let serialized_workspace = restored.map(|(_, serialized_workspace)| serialized_workspace);
+
         let handle = cx.open_window(options, {
             let project = project.clone();
             let placement = placement.clone();
             move |window, cx| {
-                // No database id: the workspace database keeps one row per
-                // set of paths, which belongs to the project's tab.
-                let workspace = cx.new(|cx| Workspace::new(None, project, app_state, window, cx));
+                let workspace = cx.new(|cx| {
+                    let mut workspace = Workspace::new(database_id, project, app_state, window, cx);
+                    workspace.save_as_project_window();
+                    workspace
+                });
                 let workspace_id = workspace.entity_id();
                 cx.new(|cx| {
                     let mut multi_workspace = MultiWorkspace::new(workspace, window, cx);
@@ -2412,8 +2434,12 @@ impl MultiWorkspace {
             // them, like `Workspace::new_local` does.
             window.activate_window();
             let workspace = multi_workspace.workspace().clone();
-            if !open_paths.is_empty() {
-                workspace.update(cx, |workspace, cx| {
+            workspace.update(cx, |workspace, cx| match serialized_workspace {
+                Some(serialized_workspace) => {
+                    Workspace::load_workspace(serialized_workspace, Vec::new(), window, cx)
+                        .detach_and_log_err(cx);
+                }
+                None if !open_paths.is_empty() => {
                     workspace
                         .open_paths(
                             open_paths,
@@ -2426,7 +2452,20 @@ impl MultiWorkspace {
                             cx,
                         )
                         .detach();
-                });
+                }
+                None => {}
+            });
+            if database_id.is_none() && is_local {
+                let workspace = workspace.downgrade();
+                cx.spawn_in(window, async move |_, cx| {
+                    let database_id = db.next_id().await?;
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        workspace.set_database_id(database_id);
+                        workspace.serialize_workspace_internal(window, cx).detach();
+                    })?;
+                    owner_window.update(cx, |owner, _window, cx| owner.serialize(cx))
+                })
+                .detach_and_log_err(cx);
             }
             workspace.downgrade()
         })?;
@@ -2534,6 +2573,7 @@ impl MultiWorkspace {
                         .bounds
                         .map(SerializedProjectWindowBounds::to_window_bounds),
                     restored.display,
+                    restored.workspace_id,
                     restored.open_paths,
                     cx,
                 )
@@ -2567,6 +2607,15 @@ impl MultiWorkspace {
         }
     }
 
+    /// The workspace rows of this window's project windows, open or still to
+    /// be restored, which must outlive workspace garbage collection.
+    pub fn project_window_database_ids(&self, cx: &App) -> Vec<WorkspaceId> {
+        self.serialized_project_windows(cx)
+            .into_iter()
+            .filter_map(|project_window| project_window.workspace_id)
+            .collect()
+    }
+
     pub(crate) fn serialized_project_windows(&self, cx: &App) -> Vec<SerializedProjectWindow> {
         let mut serialized = Vec::new();
         for project_window in &self.project_windows {
@@ -2587,7 +2636,9 @@ impl MultiWorkspace {
                 None => (None, None),
             };
             let mut open_paths: Vec<PathBuf> = Vec::new();
+            let mut workspace_id = None;
             if let Some(workspace) = project_window.workspace.upgrade() {
+                workspace_id = workspace.read(cx).database_id();
                 for item in workspace.read(cx).items(cx) {
                     if let Some(path) = item
                         .project_path(cx)
@@ -2604,6 +2655,7 @@ impl MultiWorkspace {
                 bounds,
                 display,
                 open_paths,
+                workspace_id,
             });
         }
         serialized.extend(self.pending_project_windows.iter().cloned());

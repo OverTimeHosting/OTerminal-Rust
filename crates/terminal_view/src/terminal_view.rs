@@ -39,7 +39,10 @@ use terminal::{
     terminal_settings::{CursorShape, TerminalSettings},
 };
 use terminal_element::TerminalElement;
-use terminal_panel::TerminalPanel;
+use terminal_panel::{
+    ClaudeConversation, TerminalPanel, claude_session_id, claude_transcript_exists,
+    terminal_profile_name,
+};
 use terminal_path_like_target::{hover_path_like_target, open_path_like_target};
 use terminal_scrollbar::TerminalScrollHandle;
 use ui::{
@@ -144,6 +147,10 @@ pub struct TerminalView {
     blinking_terminal_enabled: bool,
     needs_serialize: bool,
     custom_title: Option<String>,
+    /// The terminal profile this terminal was restored from when it could not be
+    /// relaunched (e.g. a runtime profile not loaded yet), so the next restart
+    /// can relaunch it.
+    unresolved_profile: Option<SavedProfile>,
     hover: Option<HoverTarget>,
     hover_tooltip_update: Task<()>,
     workspace_id: Option<WorkspaceId>,
@@ -191,6 +198,15 @@ impl ContentMode {
     pub fn is_scrollable(&self) -> bool {
         matches!(self, ContentMode::Scrollable)
     }
+}
+
+/// The terminal profile a terminal runs, as saved to relaunch it on restore.
+#[derive(Clone, Debug)]
+struct SavedProfile {
+    name: String,
+    claude_session_id: Option<String>,
+    /// The directory the profile was launched in.
+    cwd: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -256,6 +272,10 @@ impl TerminalView {
         let cursor_shape = TerminalSettings::get_global(cx).cursor_shape;
 
         let scroll_handle = TerminalScrollHandle::new(terminal.read(cx));
+        let runs_terminal_profile = terminal
+            .read(cx)
+            .task()
+            .is_some_and(|task| terminal_profile_name(&task.spawned_task).is_some());
 
         let blink_manager = cx.new(|cx| {
             BlinkManager::new(
@@ -296,8 +316,11 @@ impl TerminalView {
             block_below_cursor: None,
             scroll_top: Pixels::ZERO,
             scroll_handle,
-            needs_serialize: false,
+            // A profile terminal is saved as soon as it is opened, as nothing
+            // else about it changes that would mark it.
+            needs_serialize: runs_terminal_profile,
             custom_title: None,
+            unresolved_profile: None,
             ime_state: None,
             self_handle: cx.entity().downgrade(),
             rename_editor: None,
@@ -431,6 +454,16 @@ impl TerminalView {
     pub(crate) fn mark_needs_serialize(&mut self, cx: &mut Context<Self>) {
         self.needs_serialize = true;
         cx.emit(ItemEvent::UpdateTab);
+    }
+
+    /// Whether the terminal comes back after a restart: shells do, and so do
+    /// terminals running a terminal profile, which is relaunched. Other tasks
+    /// don't, as rerunning them could have side effects.
+    pub(crate) fn is_restorable(&self, cx: &App) -> bool {
+        self.terminal
+            .read(cx)
+            .task()
+            .is_none_or(|task| terminal_profile_name(&task.spawned_task).is_some())
     }
 
     pub fn is_renaming(&self) -> bool {
@@ -1875,17 +1908,30 @@ impl SerializableItem for TerminalView {
         _closing: bool,
         cx: &mut Context<Self>,
     ) -> Option<Task<anyhow::Result<()>>> {
-        let terminal = self.terminal().read(cx);
-        if terminal.task().is_some() {
-            return None;
-        }
-
-        if !self.needs_serialize {
+        if !self.is_restorable(cx) || !self.needs_serialize {
             return None;
         }
 
         let workspace_id = self.workspace_id?;
-        let cwd = terminal.working_directory();
+        let terminal = self.terminal().read(cx);
+        let profile = terminal
+            .task()
+            .and_then(|task| {
+                Some(SavedProfile {
+                    name: terminal_profile_name(&task.spawned_task)?.to_string(),
+                    claude_session_id: claude_session_id(&task.spawned_task.args)
+                        .map(str::to_string),
+                    cwd: task.spawned_task.cwd.clone(),
+                })
+            })
+            .or_else(|| self.unresolved_profile.clone());
+        let cwd = match &profile {
+            // `claude --resume` finds a conversation by the directory it was
+            // started in, which the session must be restored in.
+            Some(profile) if profile.claude_session_id.is_some() => profile.cwd.clone(),
+            Some(profile) => terminal.working_directory().or(profile.cwd.clone()),
+            None => terminal.working_directory(),
+        };
         let custom_title = self.custom_title.clone();
         self.needs_serialize = false;
 
@@ -1896,6 +1942,14 @@ impl SerializableItem for TerminalView {
                     .await?;
             }
             db.save_custom_title(item_id, workspace_id, custom_title)
+                .await?;
+            // Written for shells too: item ids are reused across runs, and a
+            // shell must not inherit the profile of an earlier terminal.
+            let (profile_name, session_id) = match profile {
+                Some(profile) => (Some(profile.name), profile.claude_session_id),
+                None => (None, None),
+            };
+            db.save_profile(item_id, workspace_id, profile_name, session_id)
                 .await?;
             Ok(())
         }))
@@ -1914,7 +1968,7 @@ impl SerializableItem for TerminalView {
         cx: &mut App,
     ) -> Task<anyhow::Result<Entity<Self>>> {
         window.spawn(cx, async move |cx| {
-            let (cwd, custom_title) = cx
+            let (cwd, custom_title, profile) = cx
                 .update(|_window, cx| {
                     let db = TerminalDb::global(cx);
                     let from_db = db
@@ -1936,14 +1990,79 @@ impl SerializableItem for TerminalView {
                         .log_err()
                         .flatten()
                         .filter(|title| !title.trim().is_empty());
-                    (cwd, custom_title)
+                    let profile = db
+                        .get_profile(item_id, workspace_id)
+                        .log_err()
+                        .flatten()
+                        .and_then(|(profile_name, session_id)| Some((profile_name?, session_id)));
+                    (cwd, custom_title, profile)
                 })
                 .ok()
-                .unwrap_or((None, None));
+                .unwrap_or((None, None, None));
 
-            let terminal = project
-                .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
-                .await?;
+            let mut unresolved_profile = None;
+            let profile_task = match profile {
+                Some((profile_name, session_id)) => {
+                    let is_local = project.read_with(cx, |project, _| project.is_local());
+                    let conversation = match session_id.clone() {
+                        Some(session_id) if is_local => {
+                            let resumable = cx
+                                .background_spawn({
+                                    let session_id = session_id.clone();
+                                    async move { claude_transcript_exists(&session_id) }
+                                })
+                                .await;
+                            // A session that never got a message has no
+                            // transcript, and `--resume` would fail on it.
+                            if resumable {
+                                ClaudeConversation::Resume(session_id)
+                            } else {
+                                ClaudeConversation::New
+                            }
+                        }
+                        _ => ClaudeConversation::New,
+                    };
+                    let task = cx
+                        .update(|_window, cx| {
+                            let workspace = workspace.upgrade()?;
+                            TerminalPanel::profile_spawn_task(
+                                workspace.read(cx),
+                                &profile_name,
+                                cwd.clone(),
+                                conversation,
+                                cx,
+                            )
+                        })
+                        .ok()
+                        .flatten();
+                    if task.is_none() {
+                        log::warn!(
+                            "terminal profile {profile_name:?} is not available, \
+                             restoring its terminal as a shell"
+                        );
+                        unresolved_profile = Some(SavedProfile {
+                            name: profile_name,
+                            claude_session_id: session_id,
+                            cwd: cwd.clone(),
+                        });
+                    }
+                    task
+                }
+                None => None,
+            };
+
+            let terminal = match profile_task {
+                Some(task) => {
+                    project
+                        .update(cx, |project, cx| project.create_terminal_task(task, cx))
+                        .await?
+                }
+                None => {
+                    project
+                        .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
+                        .await?
+                }
+            };
             cx.update(|window, cx| {
                 cx.new(|cx| {
                     let mut view = TerminalView::new(
@@ -1956,6 +2075,10 @@ impl SerializableItem for TerminalView {
                     );
                     if custom_title.is_some() {
                         view.custom_title = custom_title;
+                    }
+                    if unresolved_profile.is_some() {
+                        view.unresolved_profile = unresolved_profile;
+                        view.needs_serialize = true;
                     }
                     view
                 })

@@ -60,8 +60,7 @@ actions!(
 /// Opens a new terminal in the terminal panel running the named terminal profile.
 ///
 /// Profiles come from runtime sources (such as OTHCloud), the `terminal.profiles`
-/// setting, and the built-in profiles (shells, "Claude Code" and "Claude Code
-/// Remote Control").
+/// setting, and the built-in profiles (shells and "Claude Code").
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = terminal_panel)]
 #[serde(deny_unknown_fields)]
@@ -70,18 +69,104 @@ pub struct NewTerminalWithProfile {
     pub profile: String,
 }
 
-/// The name of the built-in Claude Code profile.
+/// The name of the built-in Claude Code profile: the `claude` CLI in a terminal.
 pub const CLAUDE_CODE_PROFILE: &str = "Claude Code";
 
-/// The name of the built-in profile that runs an interactive Claude Code
-/// session with Remote Control enabled (`claude --remote-control`), so the same
-/// session is usable in this terminal and from claude.ai/code or the mobile app.
-pub const CLAUDE_REMOTE_CONTROL_PROFILE: &str = "Claude Code Remote Control";
+const TERMINAL_PROFILE_TASK_ID_PREFIX: &str = "terminal-profile:";
 
 /// The id of the task a terminal profile's terminal runs, which identifies the
 /// terminals started from that profile.
 pub fn terminal_profile_task_id(name: &str) -> TaskId {
-    TaskId(format!("terminal-profile:{name}"))
+    TaskId(format!("{TERMINAL_PROFILE_TASK_ID_PREFIX}{name}"))
+}
+
+/// The name of the terminal profile `spawned_task` was started from, if any.
+pub fn terminal_profile_name(spawned_task: &SpawnInTerminal) -> Option<&str> {
+    spawned_task
+        .id
+        .0
+        .strip_prefix(TERMINAL_PROFILE_TASK_ID_PREFIX)
+}
+
+/// Which Claude Code conversation a terminal profile that runs `claude` starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClaudeConversation {
+    /// A new conversation, under a session id chosen here so the terminal can
+    /// resume it after a restart.
+    New,
+    /// Continues the conversation with this session id.
+    Resume(String),
+}
+
+/// The Claude Code session id a terminal's `claude` was launched with
+/// (`--session-id <id>` or `--resume <id>`).
+pub fn claude_session_id(args: &[String]) -> Option<&str> {
+    args.windows(2).find_map(|pair| match pair {
+        [flag, value] if flag == "--session-id" || flag == "--resume" => Some(value.as_str()),
+        _ => None,
+    })
+}
+
+/// Flags with which `claude` picks the conversation itself, or doesn't start
+/// an interactive one.
+const CLAUDE_CONVERSATION_FLAGS: &[&str] = &[
+    "--session-id",
+    "--resume",
+    "-r",
+    "--continue",
+    "-c",
+    "--print",
+    "-p",
+];
+
+/// Makes an interactive Claude Code session start `conversation`, unless its
+/// arguments already choose one.
+pub fn apply_claude_conversation(
+    program: &str,
+    args: &mut Vec<String>,
+    conversation: ClaudeConversation,
+) {
+    if !is_claude_program(program) {
+        return;
+    }
+    let is_session = args
+        .first()
+        .is_none_or(|first| !CLAUDE_NON_SESSION_SUBCOMMANDS.contains(&first.as_str()));
+    let chooses_conversation = args
+        .iter()
+        .any(|arg| CLAUDE_CONVERSATION_FLAGS.contains(&arg.as_str()));
+    if !is_session || chooses_conversation {
+        return;
+    }
+    match conversation {
+        ClaudeConversation::New => {
+            args.push("--session-id".to_string());
+            args.push(uuid::Uuid::new_v4().to_string());
+        }
+        ClaudeConversation::Resume(session_id) => {
+            args.push("--resume".to_string());
+            args.push(session_id);
+        }
+    }
+}
+
+/// Whether Claude Code has a transcript for `session_id`, i.e. the
+/// conversation can be resumed. Claude Code keeps one per session under
+/// `<config dir>/projects/<project>/<session id>.jsonl`.
+pub fn claude_transcript_exists(session_id: &str) -> bool {
+    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")));
+    let Some(projects_dir) = config_dir.map(|dir| dir.join("projects")) else {
+        return false;
+    };
+    let Ok(projects) = std::fs::read_dir(&projects_dir) else {
+        return false;
+    };
+    let transcript = format!("{session_id}.jsonl");
+    projects
+        .filter_map(|project| project.log_err())
+        .any(|project| project.path().join(&transcript).is_file())
 }
 
 /// Terminal profiles provided at runtime (e.g. synced from OTHCloud), grouped by
@@ -213,15 +298,6 @@ pub fn builtin_terminal_profiles() -> Vec<(String, TerminalProfile)> {
         CLAUDE_CODE_PROFILE.to_string(),
         TerminalProfile {
             program: Some("claude".to_string()),
-            icon: Some("ai_claude".to_string()),
-            ..Default::default()
-        },
-    ));
-    profiles.push((
-        CLAUDE_REMOTE_CONTROL_PROFILE.to_string(),
-        TerminalProfile {
-            program: Some("claude".to_string()),
-            args: vec!["--remote-control".to_string()],
             icon: Some("ai_claude".to_string()),
             ..Default::default()
         },
@@ -1119,7 +1195,13 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let Some(spawn_task) = Self::profile_spawn_task(workspace, &action.profile, cx) else {
+        let Some(spawn_task) = Self::profile_spawn_task(
+            workspace,
+            &action.profile,
+            None,
+            ClaudeConversation::New,
+            cx,
+        ) else {
             log::warn!("unknown terminal profile {:?}", action.profile);
             workspace.show_toast(
                 workspace::Toast::new(
@@ -1141,53 +1223,45 @@ impl TerminalPanel {
             .detach_and_log_err(cx);
     }
 
-    /// Opens a Claude Code session with Remote Control in the terminal panel.
-    /// With `resume_session_id` it continues that Claude Code session, so a
-    /// thread started elsewhere carries on here with its history.
-    pub fn new_claude_remote_control_terminal(
+    /// Opens a new Claude Code console (the `claude` CLI) in the terminal panel.
+    pub fn new_claude_code_console(
         workspace: &mut Workspace,
-        resume_session_id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let Some(mut spawn_task) =
-            Self::profile_spawn_task(workspace, CLAUDE_REMOTE_CONTROL_PROFILE, cx)
-        else {
-            return;
-        };
-        // When Claude Code is missing the command is a shell printing how to
-        // install it, which must not receive Claude Code's flags.
-        let launches_claude = spawn_task.command.as_deref().is_some_and(is_claude_program);
-        if let Some(session_id) = resume_session_id.filter(|_| launches_claude) {
-            spawn_task.args.push("--resume".to_string());
-            spawn_task.args.push(session_id);
-        }
-        let Some(terminal_panel) = workspace.panel::<Self>(cx) else {
-            return;
-        };
-        terminal_panel
-            .update(cx, |this, cx| {
-                this.add_terminal_task(spawn_task, RevealStrategy::Always, window, cx)
-            })
-            .detach_and_log_err(cx);
+        Self::new_terminal_with_profile(
+            workspace,
+            &NewTerminalWithProfile {
+                profile: CLAUDE_CODE_PROFILE.to_string(),
+            },
+            window,
+            cx,
+        );
     }
 
     /// Resolves a terminal profile into a task that runs its program as an
-    /// interactive terminal in the panel.
-    fn profile_spawn_task(workspace: &Workspace, name: &str, cx: &App) -> Option<SpawnInTerminal> {
+    /// interactive terminal in the panel, in `cwd` when given.
+    pub(crate) fn profile_spawn_task(
+        workspace: &Workspace,
+        name: &str,
+        cwd: Option<PathBuf>,
+        conversation: ClaudeConversation,
+        cx: &App,
+    ) -> Option<SpawnInTerminal> {
         let profile = resolve_profile(name, cx)?;
         let project = workspace.project().read(cx);
         let is_remote = project.is_remote();
 
-        let cwd = match profile.working_directory.as_deref() {
-            Some(directory) if is_remote => Some(PathBuf::from(directory)),
-            Some(directory) => shellexpand::full(directory)
-                .ok()
-                .map(|directory| PathBuf::from(directory.as_ref()))
-                .filter(|directory| directory.is_dir()),
-            None => None,
-        }
-        .or_else(|| default_working_directory(workspace, cx));
+        let cwd = cwd
+            .or_else(|| match profile.working_directory.as_deref() {
+                Some(directory) if is_remote => Some(PathBuf::from(directory)),
+                Some(directory) => shellexpand::full(directory)
+                    .ok()
+                    .map(|directory| PathBuf::from(directory.as_ref()))
+                    .filter(|directory| directory.is_dir()),
+                None => None,
+            })
+            .or_else(|| default_working_directory(workspace, cx));
 
         let (command, mut args) = match profile.program {
             Some(program) => (Some(program), profile.args),
@@ -1214,6 +1288,7 @@ impl TerminalPanel {
                     .filter(|root| cwd.as_ref().is_none_or(|cwd| !cwd.starts_with(root)))
                     .collect::<Vec<_>>();
                 apply_claude_launch_rules(&program, &mut args, additional_dirs);
+                apply_claude_conversation(&program, &mut args, conversation);
                 let (program, launch_args) = local_launch_command(program, args);
                 args = launch_args;
                 Some(program)
@@ -2403,23 +2478,72 @@ mod tests {
     }
 
     #[gpui::test]
-    fn claude_remote_control_is_a_builtin_profile(cx: &mut TestAppContext) {
+    fn claude_code_is_the_only_builtin_claude_profile(cx: &mut TestAppContext) {
         init_test(cx);
         cx.update(|cx| {
-            let profile = resolve_profile(CLAUDE_REMOTE_CONTROL_PROFILE, cx);
+            let profile = resolve_profile(CLAUDE_CODE_PROFILE, cx);
             assert_eq!(
                 profile.as_ref().and_then(|profile| profile.program.clone()),
                 Some("claude".to_string())
             );
-            assert_eq!(
-                profile.map(|profile| profile.args),
-                Some(vec!["--remote-control".to_string()])
-            );
-            assert!(
-                local_terminal_profile_names(cx)
-                    .contains(&CLAUDE_REMOTE_CONTROL_PROFILE.to_string())
-            );
+            assert_eq!(profile.map(|profile| profile.args), Some(Vec::new()));
+            assert!(resolve_profile("Claude Code Remote Control", cx).is_none());
         });
+    }
+
+    #[test]
+    fn new_claude_conversations_get_a_session_id() {
+        let mut args = Vec::new();
+        apply_claude_conversation("claude", &mut args, ClaudeConversation::New);
+        assert_eq!(args.first().map(String::as_str), Some("--session-id"));
+        let session_id = claude_session_id(&args).map(str::to_string);
+        assert!(
+            session_id
+                .as_deref()
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        );
+
+        let mut args = vec!["--add-dir".to_string(), "/a".to_string()];
+        apply_claude_conversation(
+            "claude.exe",
+            &mut args,
+            ClaudeConversation::Resume("abc".to_string()),
+        );
+        assert_eq!(args, ["--add-dir", "/a", "--resume", "abc"]);
+        assert_eq!(claude_session_id(&args), Some("abc"));
+    }
+
+    #[test]
+    fn claude_conversation_flags_are_left_alone() {
+        for existing in [
+            vec!["--continue".to_string()],
+            vec!["-r".to_string()],
+            vec!["--session-id".to_string(), "x".to_string()],
+            vec!["-p".to_string(), "hi".to_string()],
+            vec!["mcp".to_string(), "list".to_string()],
+        ] {
+            let mut args = existing.clone();
+            apply_claude_conversation("claude", &mut args, ClaudeConversation::New);
+            assert_eq!(args, existing);
+        }
+
+        let mut args = Vec::new();
+        apply_claude_conversation("pwsh", &mut args, ClaudeConversation::New);
+        assert!(args.is_empty());
+    }
+
+    #[test]
+    fn profile_name_comes_from_the_task_id() {
+        let task = SpawnInTerminal {
+            id: terminal_profile_task_id(CLAUDE_CODE_PROFILE),
+            ..Default::default()
+        };
+        assert_eq!(terminal_profile_name(&task), Some(CLAUDE_CODE_PROFILE));
+        let task = SpawnInTerminal {
+            id: TaskId("oneshot:1".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(terminal_profile_name(&task), None);
     }
 
     #[gpui::test]
@@ -3451,6 +3575,64 @@ mod tests {
     }
 
     // On Windows `echo` is a shell builtin rather than an executable, so spawning it directly fails.
+    #[gpui::test]
+    async fn test_profile_terminals_are_kept_in_the_panel_layout(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        init_test(cx);
+
+        let (window_handle, terminal_panel) = init_workspace_with_panel(cx).await;
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+
+        let profile_task = SpawnInTerminal {
+            id: terminal_profile_task_id("Echo"),
+            ..echo_task()
+        };
+        for task in [echo_task(), profile_task] {
+            terminal_panel
+                .update_in(cx, |terminal_panel, window, cx| {
+                    terminal_panel.add_terminal_task(task, RevealStrategy::Never, window, cx)
+                })
+                .await
+                .expect("Failed to spawn a task terminal");
+        }
+        cx.run_until_parked();
+
+        let (layout, profile_terminal_id, profile_view_needs_serialize) =
+            terminal_panel.update(cx, |terminal_panel, cx| {
+                let items = terminal_panel
+                    .active_pane
+                    .read(cx)
+                    .items()
+                    .filter_map(|item| item.downcast::<TerminalView>())
+                    .collect::<Vec<_>>();
+                assert_eq!(items.len(), 2);
+                let profile_view = items
+                    .iter()
+                    .find(|view| view.read(cx).is_restorable(cx))
+                    .expect("the profile terminal is restorable")
+                    .clone();
+                let layout =
+                    serialize_pane_group(&terminal_panel.center, &terminal_panel.active_pane, cx);
+                (
+                    layout,
+                    profile_view.entity_id().as_u64(),
+                    profile_view.read(cx).needs_serialize,
+                )
+            });
+        let SerializedPaneGroup::Pane(pane) = layout else {
+            panic!("expected a single pane, got {layout:?}");
+        };
+        assert_eq!(
+            pane.children,
+            vec![profile_terminal_id],
+            "only the profile terminal is relaunched after a restart, not the other task"
+        );
+        assert!(
+            profile_view_needs_serialize,
+            "a profile terminal is saved as soon as it opens"
+        );
+    }
+
     fn echo_task() -> SpawnInTerminal {
         let (command, args) = if cfg!(windows) {
             ("cmd.exe", vec!["/C".to_owned(), "echo".to_owned()])

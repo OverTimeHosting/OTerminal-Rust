@@ -236,10 +236,10 @@ actions!(
         RenameSelectedThread,
         /// Opens a new Claude Code thread as a tab in the center pane.
         NewClaudeTab,
-        /// Starts a Claude Code session with Remote Control in a terminal for this
-        /// project, so the same session can be used here and from claude.ai/code
-        /// or the Claude mobile app.
-        StartClaudeRemoteControl,
+        /// Opens a new Claude Code console (the `claude` CLI) in this project's
+        /// terminal panel.
+        #[action(deprecated_aliases = ["agent::StartClaudeRemoteControl"])]
+        NewClaudeCodeConsole,
         /// Moves the agent panel's current thread into a tab in the center pane.
         OpenThreadInTab,
         /// Moves the active Claude Code tab into a new window for the same project.
@@ -1226,8 +1226,8 @@ mod tests {
                 "NewThread should stay visible in Claude Code only mode"
             );
             assert!(
-                !filter.is_hidden(&StartClaudeRemoteControl),
-                "StartClaudeRemoteControl should stay visible in Claude Code only mode"
+                !filter.is_hidden(&NewClaudeCodeConsole),
+                "NewClaudeCodeConsole should stay visible in Claude Code only mode"
             );
             assert!(
                 filter.is_hidden(&zed_actions::agent::OpenSettings),

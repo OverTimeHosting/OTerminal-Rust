@@ -64,7 +64,7 @@ fn serialize_pane(pane: &Entity<Pane>, active: bool, cx: &mut App) -> Serialized
         .items()
         .filter_map(|item| {
             let terminal_view = item.act_as::<TerminalView>(cx)?;
-            if terminal_view.read(cx).terminal().read(cx).task().is_some() {
+            if !terminal_view.read(cx).is_restorable(cx) {
                 None
             } else {
                 let id = item.item_id().as_u64();
@@ -450,6 +450,10 @@ impl Domain for TerminalDb {
         sql! (
             ALTER TABLE terminals ADD COLUMN custom_title TEXT;
         ),
+        sql! (
+            ALTER TABLE terminals ADD COLUMN profile_name TEXT;
+            ALTER TABLE terminals ADD COLUMN claude_session_id TEXT;
+        ),
     ];
 }
 
@@ -537,6 +541,40 @@ impl TerminalDb {
     query! {
         pub fn get_custom_title(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<String>> {
             SELECT custom_title
+            FROM terminals
+            WHERE item_id = ? AND workspace_id = ?
+        }
+    }
+
+    /// Remembers which terminal profile the terminal runs (none for a shell),
+    /// and for Claude Code the session it runs, so it is relaunched on restore.
+    pub async fn save_profile(
+        &self,
+        item_id: ItemId,
+        workspace_id: WorkspaceId,
+        profile_name: Option<String>,
+        claude_session_id: Option<String>,
+    ) -> Result<()> {
+        self.write(move |conn| {
+            let query =
+                "INSERT INTO terminals (item_id, workspace_id, profile_name, claude_session_id)
+                VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT (workspace_id, item_id) DO UPDATE SET
+                    profile_name = excluded.profile_name,
+                    claude_session_id = excluded.claude_session_id";
+            let mut statement = Statement::prepare(conn, query)?;
+            let mut next_index = statement.bind(&item_id, 1)?;
+            next_index = statement.bind(&workspace_id, next_index)?;
+            next_index = statement.bind(&profile_name, next_index)?;
+            statement.bind(&claude_session_id, next_index)?;
+            statement.exec()
+        })
+        .await
+    }
+
+    query! {
+        pub fn get_profile(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<(Option<String>, Option<String>)>> {
+            SELECT profile_name, claude_session_id
             FROM terminals
             WHERE item_id = ? AND workspace_id = ?
         }

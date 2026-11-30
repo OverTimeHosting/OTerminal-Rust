@@ -120,9 +120,9 @@ pub struct MultiWorkspaceState {
 }
 
 /// OTerminal: an extra window that belongs to one project tab. Its workspace
-/// shares the tab's `Project` and is not stored in the workspace database
-/// (whose rows are unique per set of paths), so only the window placement and
-/// the files open in it are remembered.
+/// shares the tab's `Project`. Its layout and items are saved in a workspace
+/// database row of its own, without paths (rows are unique per set of paths,
+/// and the row of the project's paths belongs to the tab).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SerializedProjectWindow {
     /// Entries older than [`Self::CURRENT_VERSION`] are dropped on restore.
@@ -133,8 +133,13 @@ pub struct SerializedProjectWindow {
     pub bounds: Option<SerializedProjectWindowBounds>,
     #[serde(default)]
     pub display: Option<Uuid>,
+    /// The files open in the window, reopened when its layout can't be
+    /// (entries from before `workspace_id`, or a row that is gone).
     #[serde(default)]
     pub open_paths: Vec<PathBuf>,
+    /// The window's workspace row: its panes, docks and items.
+    #[serde(default)]
+    pub workspace_id: Option<WorkspaceId>,
 }
 
 impl SerializedProjectWindow {
