@@ -255,7 +255,7 @@ impl ClaudeSessionsDashboard {
             .label_size(LabelSize::Small)
             .style(ButtonStyle::Subtle)
             .tooltip(Tooltip::text(
-                "Start a new Claude Code console in this project's terminal panel",
+                "Start a new Claude Code console as a tab in this project",
             ))
             .on_click(move |_, window, cx| {
                 focus_handle.dispatch_action(&crate::NewClaudeSession, window, cx);

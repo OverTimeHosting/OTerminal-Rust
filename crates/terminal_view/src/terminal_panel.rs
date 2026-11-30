@@ -1223,20 +1223,43 @@ impl TerminalPanel {
             .detach_and_log_err(cx);
     }
 
-    /// Opens a new Claude Code console (the `claude` CLI) in the terminal panel.
+    /// Opens a new Claude Code console (the `claude` CLI) as a tab in the
+    /// active pane.
     pub fn new_claude_code_console(
         workspace: &mut Workspace,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        Self::new_terminal_with_profile(
-            workspace,
-            &NewTerminalWithProfile {
-                profile: CLAUDE_CODE_PROFILE.to_string(),
-            },
-            window,
-            cx,
-        );
+        Self::open_claude_code_console(workspace, None, ClaudeConversation::New, window, cx);
+    }
+
+    /// Opens a Claude Code console (the `claude` CLI) running `conversation`
+    /// as a tab in the active pane, in `cwd` when given. Like any terminal
+    /// tab it can be dragged into the terminal panel.
+    pub fn open_claude_code_console(
+        workspace: &mut Workspace,
+        cwd: Option<PathBuf>,
+        conversation: ClaudeConversation,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(spawn_task) =
+            Self::profile_spawn_task(workspace, CLAUDE_CODE_PROFILE, cwd, conversation, cx)
+        else {
+            workspace.show_toast(
+                workspace::Toast::new(
+                    workspace::notifications::NotificationId::unique::<NewTerminalWithProfile>(),
+                    format!("Terminal profile \"{CLAUDE_CODE_PROFILE}\" was not found"),
+                )
+                .autohide(),
+                cx,
+            );
+            return;
+        };
+        Self::add_center_terminal(workspace, window, cx, move |project, cx| {
+            project.create_terminal_task(spawn_task, cx)
+        })
+        .detach_and_log_err(cx);
     }
 
     /// Resolves a terminal profile into a task that runs its program as an

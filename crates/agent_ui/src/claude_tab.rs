@@ -16,7 +16,7 @@ use gpui::{
     div,
 };
 use project::Project;
-use terminal_view::terminal_panel::TerminalPanel;
+use terminal_view::terminal_panel::{ClaudeConversation, TerminalPanel, claude_transcript_exists};
 use ui::{Icon, IconName, prelude::*};
 use util::ResultExt as _;
 use workspace::{
@@ -28,7 +28,8 @@ use workspace::{
 use crate::thread_metadata_store::{ThreadId, ThreadMetadataStore};
 use crate::{
     Agent, AgentConnectionStore, AgentInitialContent, AgentPanel, AgentThreadSource,
-    ConversationView, NewClaudeCodeConsole, NewClaudeTab, OpenClaudeTabInNewWindow,
+    ConversationView, NewClaudeCodeConsole, NewClaudeTab, OpenClaudeTabAsConsole,
+    OpenClaudeTabInNewWindow,
 };
 
 const CLAUDE_TABS_NAMESPACE: &str = "claude_code_tabs";
@@ -45,6 +46,9 @@ pub fn init(cx: &mut App) {
             })
             .register_action(|workspace, _: &OpenClaudeTabInNewWindow, window, cx| {
                 ClaudeTab::move_active_tab_to_new_window(workspace, window, cx);
+            })
+            .register_action(|workspace, _: &OpenClaudeTabAsConsole, window, cx| {
+                ClaudeTab::open_active_tab_as_console(workspace, window, cx);
             })
             .register_action(|workspace, _: &NewClaudeCodeConsole, window, cx| {
                 TerminalPanel::new_claude_code_console(workspace, window, cx);
@@ -320,6 +324,85 @@ impl ClaudeTab {
         .detach_and_log_err(cx);
     }
 
+    /// Closes the active Claude Code tab and continues its conversation in a
+    /// Claude Code console, in the directory the conversation was started in.
+    fn open_active_tab_as_console(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let Some(tab) = workspace.active_item_as::<ClaudeTab>(cx) else {
+            return;
+        };
+        let thread_id = tab.read(cx).thread_id(cx);
+        let metadata = ThreadMetadataStore::try_global(cx)
+            .and_then(|store| store.read(cx).entry(thread_id).cloned());
+        let session_id = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.session_id.as_ref())
+            .map(|session_id| session_id.0.to_string());
+        let cwd = metadata
+            .as_ref()
+            .and_then(|metadata| metadata.folder_paths().ordered_paths().next().cloned());
+        let is_local = workspace.project().read(cx).is_local();
+        let is_generating = tab.read(cx).is_generating(cx);
+
+        cx.spawn_in(window, async move |workspace, cx| {
+            // Only a conversation Claude Code has saved can be resumed by the
+            // CLI: one without a message has no transcript yet.
+            let resumable_session_id = match session_id {
+                Some(session_id) if is_local && !is_generating => {
+                    let has_transcript = cx
+                        .background_spawn({
+                            let session_id = session_id.clone();
+                            async move { claude_transcript_exists(&session_id) }
+                        })
+                        .await;
+                    has_transcript.then_some(session_id)
+                }
+                _ => None,
+            };
+            workspace.update_in(cx, |workspace, window, cx| {
+                let Some(session_id) = resumable_session_id else {
+                    let message = if is_generating {
+                        "Wait for Claude to finish before opening this conversation as a console"
+                    } else if !is_local {
+                        "Claude Code tabs of remote projects can't be opened as a console"
+                    } else {
+                        "This conversation has nothing to continue yet"
+                    };
+                    workspace.show_toast(
+                        workspace::Toast::new(
+                            workspace::notifications::NotificationId::unique::<
+                                OpenClaudeTabAsConsole,
+                            >(),
+                            message,
+                        )
+                        .autohide(),
+                        cx,
+                    );
+                    return;
+                };
+                // Drop the tab's view of the session before the console
+                // resumes it, so two processes never write to one transcript.
+                if let Some(pane) = workspace.pane_for(&tab) {
+                    pane.update(cx, |pane, cx| {
+                        pane.remove_item(tab.entity_id(), false, true, window, cx);
+                    });
+                }
+                drop(tab);
+                TerminalPanel::open_claude_code_console(
+                    workspace,
+                    cwd,
+                    ClaudeConversation::Resume(session_id),
+                    window,
+                    cx,
+                );
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
     fn serialization_key(workspace_id: WorkspaceId, item_id: ItemId) -> String {
         format!("{}:{item_id}", i64::from(workspace_id))
     }
@@ -402,10 +485,13 @@ impl Item for ClaudeTab {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Vec<(SharedString, Box<dyn Action>)> {
-        vec![(
-            "Move to New Window".into(),
-            Box::new(OpenClaudeTabInNewWindow),
-        )]
+        vec![
+            (
+                "Move to New Window".into(),
+                Box::new(OpenClaudeTabInNewWindow),
+            ),
+            ("Open as Console".into(), Box::new(OpenClaudeTabAsConsole)),
+        ]
     }
 }
 

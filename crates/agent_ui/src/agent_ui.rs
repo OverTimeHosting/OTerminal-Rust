@@ -32,8 +32,8 @@ pub mod terminal_thread_metadata_store;
 pub mod test_support;
 mod thread_auto_title;
 mod thread_import;
-mod thread_picker;
 pub mod thread_metadata_store;
+mod thread_picker;
 pub mod thread_worktree_archive;
 
 pub mod threads_archive_view;
@@ -236,14 +236,17 @@ actions!(
         RenameSelectedThread,
         /// Opens a new Claude Code thread as a tab in the center pane.
         NewClaudeTab,
-        /// Opens a new Claude Code console (the `claude` CLI) in this project's
-        /// terminal panel.
+        /// Opens a new Claude Code console (the `claude` CLI) as a tab in the
+        /// center pane.
         #[action(deprecated_aliases = ["agent::StartClaudeRemoteControl"])]
         NewClaudeCodeConsole,
         /// Moves the agent panel's current thread into a tab in the center pane.
         OpenThreadInTab,
         /// Moves the active Claude Code tab into a new window for the same project.
         OpenClaudeTabInNewWindow,
+        /// Closes the active Claude Code tab and continues its conversation in a
+        /// Claude Code console (the `claude` CLI).
+        OpenClaudeTabAsConsole,
         /// Starts a chat conversation with follow-up enabled.
         ChatWithFollow,
         /// Cycles to the next inline assist suggestion.

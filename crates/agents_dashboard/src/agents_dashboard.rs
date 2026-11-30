@@ -35,7 +35,7 @@ actions!(
         /// OTerminal.
         #[action(deprecated_aliases = ["agents_dashboard::OpenRemoteControl"])]
         OpenClaudeSessions,
-        /// Starts a new Claude Code console in this project's terminal panel.
+        /// Starts a new Claude Code console as a tab in this project.
         #[action(deprecated_aliases = ["agents_dashboard::NewRemoteControlSession"])]
         NewClaudeSession
     ]
