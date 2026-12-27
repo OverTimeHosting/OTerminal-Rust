@@ -616,6 +616,8 @@ pub fn all_theme_colors(cx: &mut App) -> Vec<(Hsla, SharedString)> {
 pub struct ThemeStyles {
     /// The background appearance of the window.
     pub window_background_appearance: WindowBackgroundAppearance,
+    /// The file name of an image in the user themes directory, drawn behind the window's content.
+    pub background_image: Option<SharedString>,
     pub system: SystemColors,
     /// An array of colors used for theme elements that iterate through a series of colors.
     ///

@@ -526,6 +526,11 @@ pub struct ThemeStyleContent {
     #[serde(rename = "background.appearance")]
     pub window_background_appearance: Option<WindowBackgroundContent>,
 
+    /// The file name of an image in the user themes directory, drawn behind the
+    /// whole window. It shows through theme colors that are not fully opaque.
+    #[serde(rename = "background.image")]
+    pub background_image: Option<String>,
+
     #[serde(default)]
     pub accents: Vec<AccentContent>,
 

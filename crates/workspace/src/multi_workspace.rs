@@ -3,8 +3,8 @@ use fs::Fs;
 
 use gpui::{
     AnyView, App, AsyncApp, Context, DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, ManagedView, MouseButton, Pixels, Render, Subscription, Task, TaskExt, WeakEntity,
-    Window, WindowBounds, WindowHandle, WindowId, actions, deferred, point, px,
+    Focusable, ManagedView, MouseButton, ObjectFit, Pixels, Render, Subscription, Task, TaskExt,
+    WeakEntity, Window, WindowBounds, WindowHandle, WindowId, actions, deferred, img, point, px,
 };
 use project::Project;
 pub use project::ProjectGroupKey;
@@ -2813,6 +2813,18 @@ impl Render for MultiWorkspace {
 
         let ui_font = theme_settings::setup_ui_font(window, cx);
         let text_color = cx.theme().colors().text;
+        let background_image = cx
+            .theme()
+            .styles
+            .background_image
+            .as_ref()
+            .map(|file_name| {
+                div().absolute().inset_0().overflow_hidden().child(
+                    img(paths::themes_dir().join(file_name.as_ref()))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            });
 
         let workspace = self.workspace().clone();
         let workspace_key_context = workspace.update(cx, |workspace, cx| workspace.key_context(cx));
@@ -2915,6 +2927,7 @@ impl Render for MultiWorkspace {
                         ))
                     },
                 )
+                .children(background_image)
                 .children(left_sidebar)
                 .child(
                     div()

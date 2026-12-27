@@ -525,6 +525,10 @@ impl ThemeSettings {
             base_theme.styles.window_background_appearance =
                 window_background_appearance.into_gpui();
         }
+        if let Some(background_image) = &theme_overrides.background_image {
+            base_theme.styles.background_image =
+                crate::background_image_file_name(background_image);
+        }
         let status_color_refinement = status_colors_refinement(&theme_overrides.status);
 
         let theme_color_refinement = theme_colors_refinement(
@@ -785,6 +789,28 @@ mod tests {
         ::settings::ThemeStyleContent {
             colors,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn background_image_must_be_a_plain_file_name() {
+        assert_eq!(
+            crate::background_image_file_name("fur.png").as_deref(),
+            Some("fur.png")
+        );
+        for name in [
+            "",
+            "..",
+            "../fur.png",
+            "images/fur.png",
+            "/fur.png",
+            "fur.png/",
+        ] {
+            assert_eq!(crate::background_image_file_name(name), None, "{name}");
+        }
+        #[cfg(target_os = "windows")]
+        for name in [r"C:\fur.png", "C:fur.png", r"\\host\share\fur.png"] {
+            assert_eq!(crate::background_image_file_name(name), None, "{name}");
         }
     }
 

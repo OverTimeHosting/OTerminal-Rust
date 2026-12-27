@@ -8,11 +8,12 @@
 mod schema;
 mod settings;
 
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 use ::settings::{IntoGpui, Settings, SettingsStore};
 use anyhow::{Context as _, Result};
-use gpui::{App, Font, HighlightStyle, Pixels, Refineable, px};
+use gpui::{App, Font, HighlightStyle, Pixels, Refineable, SharedString, px};
 use gpui_util::ResultExt;
 use theme::{
     AccentColors, Appearance, AppearanceContent, DEFAULT_DARK_THEME, DEFAULT_ICON_THEME_NAME,
@@ -362,12 +363,32 @@ pub fn refine_theme(theme: &ThemeContent) -> Theme {
         styles: ThemeStyles {
             system: SystemColors::default(),
             window_background_appearance,
+            background_image: theme
+                .style
+                .background_image
+                .as_deref()
+                .and_then(background_image_file_name),
             accents: refined_accent_colors,
             colors: refined_theme_colors,
             status: refined_status_colors,
             player: refined_player_colors,
             syntax: syntax_theme,
         },
+    }
+}
+
+/// Accepts only a plain file name: a theme can come from an extension, and a path
+/// could make the app read outside the themes directory or contact a network share.
+pub(crate) fn background_image_file_name(name: &str) -> Option<SharedString> {
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(component)), None) if component == name => {
+            Some(name.to_string().into())
+        }
+        _ => {
+            log::warn!("ignoring theme background image {name:?}: it must be a plain file name");
+            None
+        }
     }
 }
 
